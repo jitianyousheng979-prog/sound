@@ -1,16 +1,23 @@
 #!/bin/bash
-# 使い方: x [待ち秒数] [音量] [音量固定の秒数(最大5)]
-# 身内向けのいたずら用（macOS専用）。Ctrl+C で中断できます
+# 使い方: x [待ち秒数] [目標音量] [フェード秒数] [固定秒数]
+# 身内向けのサプライズ用（macOS専用・許可を得た相手に）。Ctrl+C で中断できます。
+# ミュート/低音量でも、再生開始で目標音量まで上がり、指定秒だけ固定します。
 wait_sec=${1:-30}
 vol=${2:-40}
-lock_sec=${3:-3}
-[ "$lock_sec" -gt 5 ] && lock_sec=5
+fade_sec=${3:-2}
+lock_sec=${4:-6}
+
+# 安全のための範囲チェック
+[ "$fade_sec" -lt 1 ] && fade_sec=1
+[ "$fade_sec" -gt 5 ] && fade_sec=5
+[ "$lock_sec" -lt 0 ] && lock_sec=0
+[ "$lock_sec" -gt 10 ] && lock_sec=10
+[ "$vol" -gt 85 ] && vol=85      # 固定中に耳を痛めないための上限
+[ "$vol" -lt 0 ] && vol=0
 
 d=$(mktemp -d) || exit 1
 f="$d/sound.mp3"
-v=""
-m=""
-p=""
+v=""; m=""; p=""
 
 cleanup() {
   [ -n "$p" ] && kill "$p" 2>/dev/null
@@ -25,17 +32,29 @@ curl -fsSL "https://raw.githubusercontent.com/jitianyousheng979-prog/sound/main/
 printf "\033[H\033[2J"
 caffeinate -i sleep "$wait_sec"
 
-# 再生直前の音量とミュート状態を控える
+# 元の音量とミュート状態を控える
 v=$(osascript -e "output volume of (get volume settings)")
 m=$(osascript -e "output muted of (get volume settings)")
-osascript -e "set volume without output muted" -e "set volume output volume $vol"
 
-# 再生しながら、最初の数秒だけ音量を固定する
+# いったん0に落としてからミュート解除（不意打ちの爆音を防ぐ）
+osascript -e "set volume output volume 0" -e "set volume without output muted"
+
 afplay "$f" &
 p=$!
-end=$((SECONDS + lock_sec))
-while kill -0 "$p" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
+
+# 0 → 目標音量へ フェードイン
+steps=$(( fade_sec * 5 )); i=1
+while [ "$i" -le "$steps" ] && kill -0 "$p" 2>/dev/null; do
+  cur=$(( vol * i / steps ))
+  osascript -e "set volume output volume $cur"
+  sleep 0.2; i=$(( i + 1 ))
+done
+
+# ここから lock_sec 秒だけ固定（下げても戻る）
+end=$(( SECONDS + lock_sec ))
+while [ "$SECONDS" -lt "$end" ] && kill -0 "$p" 2>/dev/null; do
   osascript -e "set volume without output muted" -e "set volume output volume $vol"
   sleep 0.2
 done
+# 固定おわり。以降は相手が自由に下げられる
 wait "$p"
